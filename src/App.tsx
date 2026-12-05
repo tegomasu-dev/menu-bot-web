@@ -7,7 +7,37 @@ type Message = {
   role: 'user' | 'bot';
   text: string;
   pending?: boolean;
+  request?: string; // この返事のもとになった入力（保存できる返事だけに入る）
 };
+
+type Favorite = {
+  id: string; // もとの返事のID
+  request: string;
+  text: string;
+  savedAt: string;
+};
+
+// お気に入りをブラウザ(localStorage)に保存するときの名前
+const FAVORITES_KEY = 'menu-bot-favorites';
+
+function loadFavorites(): Favorite[] {
+  try {
+    const data = JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]');
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+// 保存できたら true を返す
+function storeFavorites(list: Favorite[]): boolean {
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const WELCOME_MESSAGE: Message = {
   id: 'welcome',
@@ -78,6 +108,48 @@ function newId() {
   return crypto.randomUUID();
 }
 
+// 保存した献立の一覧
+function FavoriteList({
+  favorites,
+  onRemove,
+}: {
+  favorites: Favorite[];
+  onRemove: (id: string) => void;
+}) {
+  if (favorites.length === 0) {
+    return (
+      <p className="text-center text-sm text-stone-500">
+        まだ保存した献立はありません。返事の下の「☆ 保存」を押してください。
+      </p>
+    );
+  }
+
+  return (
+    <>
+      {favorites.map((favorite) => (
+        <details key={favorite.id} className="rounded-2xl border border-orange-100 bg-white p-4 shadow-sm">
+          <summary className="cursor-pointer text-[15px] font-bold text-stone-700">
+            {favorite.request}
+            <span className="ml-2 text-xs font-normal text-stone-400">{favorite.savedAt}</span>
+          </summary>
+          <p className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-relaxed text-stone-700">
+            {favorite.text}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (window.confirm('この献立を削除しますか？')) onRemove(favorite.id);
+            }}
+            className="mt-3 text-sm text-stone-500 underline"
+          >
+            削除する
+          </button>
+        </details>
+      ))}
+    </>
+  );
+}
+
 function ChatBubble({ message }: { message: Message }) {
   const isUser = message.role === 'user';
 
@@ -115,12 +187,41 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [conditions, setConditions] = useState<Conditions>(EMPTY_CONDITIONS);
   const [showConditions, setShowConditions] = useState(false);
+  const [favorites, setFavorites] = useState<Favorite[]>(loadFavorites);
+  const [showFavorites, setShowFavorites] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [messages, showFavorites]);
+
+  const updateFavorites = (list: Favorite[]) => {
+    if (storeFavorites(list)) {
+      setFavorites(list);
+    } else {
+      window.alert('このブラウザでは保存できませんでした。');
+    }
+  };
+
+  const removeFavorite = (id: string) => {
+    updateFavorites(favorites.filter((f) => f.id !== id));
+  };
+
+  // 保存ボタン（もう一度押すと取り消し）
+  const toggleFavorite = (message: Message) => {
+    if (favorites.some((f) => f.id === message.id)) {
+      removeFavorite(message.id);
+      return;
+    }
+    const favorite: Favorite = {
+      id: message.id,
+      request: message.request ?? '',
+      text: message.text,
+      savedAt: new Date().toLocaleDateString('ja-JP'),
+    };
+    updateFavorites([favorite, ...favorites]);
+  };
 
   const handleSend = async () => {
     const text = input.trim();
@@ -133,11 +234,12 @@ export default function App() {
     setMessages((prev) => [...prev, userMessage, pendingMessage]);
     setInput('');
     setIsLoading(true);
+    setShowFavorites(false);
 
     try {
       const reply = await sendMessage(fullText);
       setMessages((prev) =>
-        prev.map((m) => (m.id === pendingMessage.id ? { ...m, text: reply, pending: false } : m))
+        prev.map((m) => (m.id === pendingMessage.id ? { ...m, text: reply, pending: false, request: text } : m))
       );
     } catch {
       setMessages((prev) =>
@@ -178,14 +280,36 @@ export default function App() {
           <p className="mt-1.5 text-sm text-stone-500 sm:text-base">
             今ある食材を送ると、献立を3案提案します
           </p>
+          <button
+            type="button"
+            onClick={() => setShowFavorites((prev) => !prev)}
+            className="mt-2 rounded-full border border-orange-300 px-3 py-1 text-sm font-bold text-orange-600 hover:bg-orange-50"
+          >
+            {showFavorites ? '← チャットに戻る' : `★ お気に入り（${favorites.length}件）`}
+          </button>
         </div>
       </header>
 
       <main className="flex-1 overflow-y-auto px-4 py-5">
         <div className="mx-auto flex max-w-2xl flex-col gap-4">
-          {messages.map((message) => (
-            <ChatBubble key={message.id} message={message} />
-          ))}
+          {showFavorites ? (
+            <FavoriteList favorites={favorites} onRemove={removeFavorite} />
+          ) : (
+            messages.map((message) => (
+              <div key={message.id} className="flex flex-col gap-1">
+                <ChatBubble message={message} />
+                {message.request && (
+                  <button
+                    type="button"
+                    onClick={() => toggleFavorite(message)}
+                    className="ml-11 self-start rounded-full border border-orange-200 bg-white px-3 py-1 text-sm text-orange-600 hover:bg-orange-50"
+                  >
+                    {favorites.some((f) => f.id === message.id) ? '★ 保存済み' : '☆ 保存'}
+                  </button>
+                )}
+              </div>
+            ))
+          )}
           <div ref={bottomRef} />
         </div>
       </main>
