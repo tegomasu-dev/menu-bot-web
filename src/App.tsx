@@ -16,6 +16,64 @@ const WELCOME_MESSAGE: Message = {
     'こんにちは！献立ボットです。\n今ある食材を教えてください。献立を3案提案します。\n例: 「鶏もも肉、玉ねぎ、しめじ」',
 };
 
+// 条件の選択肢
+const PEOPLE_OPTIONS = ['1人', '2人', '3人', '4人'];
+const TIME_OPTIONS = ['15分以内', '30分以内', '60分以内'];
+
+type Conditions = {
+  people: string; // 人数（''は指定なし）
+  time: string; // 調理時間（''は指定なし）
+  avoid: string; // 苦手な食材・アレルギー
+};
+
+const EMPTY_CONDITIONS: Conditions = { people: '', time: '', avoid: '' };
+
+// 入力した文の後ろに、選んだ条件を付け足す
+function addConditions(text: string, c: Conditions): string {
+  const lines: string[] = [];
+  if (c.people) lines.push(`・人数: ${c.people}`);
+  if (c.time) lines.push(`・調理時間: ${c.time}`);
+  if (c.avoid.trim()) lines.push(`・使わない食材（苦手・アレルギー）: ${c.avoid.trim()}`);
+
+  if (lines.length === 0) return text;
+  return `${text}\n\n【条件】\n${lines.join('\n')}`;
+}
+
+// 選択肢のボタン（もう一度押すと解除）
+function OptionButtons({
+  label,
+  options,
+  selected,
+  onSelect,
+}: {
+  label: string;
+  options: string[];
+  selected: string;
+  onSelect: (value: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="w-16 text-sm text-stone-500">{label}</span>
+      {options.map((option) => (
+        <button
+          key={option}
+          type="button"
+          onClick={() => onSelect(selected === option ? '' : option)}
+          aria-pressed={selected === option}
+          className={[
+            'rounded-full border px-3 py-1 text-sm transition',
+            selected === option
+              ? 'border-orange-500 bg-orange-500 text-white'
+              : 'border-orange-200 bg-white text-stone-600 hover:bg-orange-50',
+          ].join(' ')}
+        >
+          {option}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function newId() {
   return crypto.randomUUID();
 }
@@ -55,6 +113,8 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>([WELCOME_MESSAGE]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [conditions, setConditions] = useState<Conditions>(EMPTY_CONDITIONS);
+  const [showConditions, setShowConditions] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -66,7 +126,8 @@ export default function App() {
     const text = input.trim();
     if (!text || isLoading) return;
 
-    const userMessage: Message = { id: newId(), role: 'user', text };
+    const fullText = addConditions(text, conditions);
+    const userMessage: Message = { id: newId(), role: 'user', text: fullText };
     const pendingMessage: Message = { id: newId(), role: 'bot', text: '', pending: true };
 
     setMessages((prev) => [...prev, userMessage, pendingMessage]);
@@ -74,7 +135,7 @@ export default function App() {
     setIsLoading(true);
 
     try {
-      const reply = await sendMessage(text);
+      const reply = await sendMessage(fullText);
       setMessages((prev) =>
         prev.map((m) => (m.id === pendingMessage.id ? { ...m, text: reply, pending: false } : m))
       );
@@ -98,6 +159,11 @@ export default function App() {
       handleSend();
     }
   };
+
+  // 今選んでいる条件の数
+  const conditionCount = [conditions.people, conditions.time, conditions.avoid.trim()].filter(
+    Boolean
+  ).length;
 
   return (
     <div className="flex h-dvh flex-col bg-orange-50">
@@ -125,6 +191,55 @@ export default function App() {
       </main>
 
       <footer className="border-t border-orange-100 bg-white/90 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-sm">
+        <div className="mx-auto mb-2 max-w-2xl">
+          <button
+            type="button"
+            onClick={() => setShowConditions((prev) => !prev)}
+            aria-expanded={showConditions}
+            className="text-sm font-bold text-orange-600"
+          >
+            {showConditions ? '▼' : '▶'} 条件を選ぶ
+            {conditionCount > 0 && `（${conditionCount}件選択中）`}
+          </button>
+
+          {showConditions && (
+            <div className="mt-2 flex flex-col gap-2 rounded-2xl border border-orange-100 bg-orange-50 p-3">
+              <OptionButtons
+                label="人数"
+                options={PEOPLE_OPTIONS}
+                selected={conditions.people}
+                onSelect={(people) => setConditions((prev) => ({ ...prev, people }))}
+              />
+              <OptionButtons
+                label="調理時間"
+                options={TIME_OPTIONS}
+                selected={conditions.time}
+                onSelect={(time) => setConditions((prev) => ({ ...prev, time }))}
+              />
+              <label className="flex items-center gap-2">
+                <span className="w-16 text-sm text-stone-500">苦手</span>
+                <input
+                  type="text"
+                  value={conditions.avoid}
+                  onChange={(e) => setConditions((prev) => ({ ...prev, avoid: e.target.value }))}
+                  placeholder="例: えび、ピーマン"
+                  className="min-w-0 flex-1 rounded-full border border-orange-200 bg-white px-3 py-1.5 text-base text-stone-700 placeholder-stone-400 outline-none focus:border-orange-400"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => setConditions(EMPTY_CONDITIONS)}
+                className="self-end text-sm text-stone-500 underline"
+              >
+                条件をクリア
+              </button>
+              <p className="text-xs text-stone-500">
+                アレルギーがある場合は、提案された材料と食品表示を必ず自分でも確認してください。
+              </p>
+            </div>
+          )}
+        </div>
+
         <div className="mx-auto flex max-w-2xl items-end gap-2">
           <textarea
             ref={inputRef}
