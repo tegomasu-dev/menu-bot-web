@@ -108,6 +108,119 @@ function newId() {
   return crypto.randomUUID();
 }
 
+type ShoppingItem = {
+  key: string;
+  name: string;
+  plan: string; // どの案で使うか
+};
+
+// 「、」で区切る（かっこの中の「、」では区切らない）
+function splitItems(text: string): string[] {
+  return text
+    .split(/[、,，](?![^（(]*[）)])/)
+    .map((item) => item.replace(/。$/, '').trim())
+    .filter((item) => item && !/^(特に)?(なし|無し|ありません|不要)/.test(item));
+}
+
+// 返事の中の「買い足し:」から、食材を取り出す
+function findShoppingItems(reply: string): ShoppingItem[] {
+  const lines = reply.split('\n');
+  const items: ShoppingItem[] = [];
+  let plan = '';
+
+  lines.forEach((line, i) => {
+    if (line.includes('■')) plan = line.replace('■', '').trim();
+
+    const match = line.match(/買い(足し|足す)[^:：]*[:：](.*)$/);
+    if (!match) return;
+
+    let names = splitItems(match[2]);
+    // 次の行から箇条書きで並んでいる場合
+    if (!match[2].trim()) {
+      for (const next of lines.slice(i + 1)) {
+        if (!next.trim().startsWith('・') || /[:：]/.test(next)) break;
+        names = names.concat(splitItems(next.trim().slice(1)));
+      }
+    }
+    names.forEach((name) => items.push({ key: `${items.length}`, name, plan }));
+  });
+
+  return items;
+}
+
+// 買い物リスト（チェックとコピーができる）
+function ShoppingList({
+  items,
+  checked,
+  onToggle,
+}: {
+  items: ShoppingItem[];
+  checked: string[];
+  onToggle: (key: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  if (items.length === 0) {
+    return (
+      <p className="text-sm text-stone-500">
+        買い足す食材は見つかりませんでした。返事の内容も確認してください。
+      </p>
+    );
+  }
+
+  // チェックしていない（まだ買っていない）食材だけをコピーする
+  const rest = items.filter((item) => !checked.includes(item.key));
+  const names = Array.from(new Set(rest.map((item) => item.name)));
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(names.map((name) => `・${name}`).join('\n'));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      window.alert('コピーできませんでした。');
+    }
+  };
+
+  return (
+    <div className="rounded-2xl border border-orange-200 bg-white p-4 shadow-sm">
+      <p className="mb-2 text-sm font-bold text-stone-700">🛒 買い物リスト</p>
+      <ul className="flex flex-col gap-2">
+        {items.map((item) => (
+          <li key={item.key}>
+            <label className="flex cursor-pointer items-start gap-2">
+              <input
+                type="checkbox"
+                checked={checked.includes(item.key)}
+                onChange={() => onToggle(item.key)}
+                className="mt-1 h-4 w-4 accent-orange-500"
+              />
+              <span>
+                <span
+                  className={`text-[15px] ${
+                    checked.includes(item.key) ? 'text-stone-400 line-through' : 'text-stone-700'
+                  }`}
+                >
+                  {item.name}
+                </span>
+                {item.plan && <span className="block text-xs text-stone-400">{item.plan}</span>}
+              </span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        onClick={copy}
+        disabled={names.length === 0}
+        className="mt-3 rounded-full bg-orange-500 px-4 py-1.5 text-sm font-bold text-white disabled:bg-stone-300"
+      >
+        {copied ? 'コピーしました！' : '残りをコピー'}
+      </button>
+    </div>
+  );
+}
+
 // 保存した献立の一覧
 function FavoriteList({
   favorites,
@@ -189,6 +302,8 @@ export default function App() {
   const [showConditions, setShowConditions] = useState(false);
   const [favorites, setFavorites] = useState<Favorite[]>(loadFavorites);
   const [showFavorites, setShowFavorites] = useState(false);
+  // 返事ごとの買い物リスト（キーがあれば表示中、中身はチェックした食材）
+  const [shoppingLists, setShoppingLists] = useState<Record<string, string[]>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -221,6 +336,23 @@ export default function App() {
       savedAt: new Date().toLocaleDateString('ja-JP'),
     };
     updateFavorites([favorite, ...favorites]);
+  };
+
+  // 買い物リストを開く・閉じる
+  const toggleShoppingList = (id: string) => {
+    setShoppingLists((prev) => {
+      const next = { ...prev };
+      if (next[id]) delete next[id];
+      else next[id] = [];
+      return next;
+    });
+  };
+
+  const toggleChecked = (id: string, key: string) => {
+    setShoppingLists((prev) => ({
+      ...prev,
+      [id]: prev[id].includes(key) ? prev[id].filter((k) => k !== key) : [...prev[id], key],
+    }));
   };
 
   const handleSend = async () => {
@@ -299,13 +431,33 @@ export default function App() {
               <div key={message.id} className="flex flex-col gap-1">
                 <ChatBubble message={message} />
                 {message.request && (
-                  <button
-                    type="button"
-                    onClick={() => toggleFavorite(message)}
-                    className="ml-11 self-start rounded-full border border-orange-200 bg-white px-3 py-1 text-sm text-orange-600 hover:bg-orange-50"
-                  >
-                    {favorites.some((f) => f.id === message.id) ? '★ 保存済み' : '☆ 保存'}
-                  </button>
+                  <div className="ml-11 flex flex-col items-start gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleFavorite(message)}
+                        className="rounded-full border border-orange-200 bg-white px-3 py-1 text-sm text-orange-600 hover:bg-orange-50"
+                      >
+                        {favorites.some((f) => f.id === message.id) ? '★ 保存済み' : '☆ 保存'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleShoppingList(message.id)}
+                        className="rounded-full border border-orange-200 bg-white px-3 py-1 text-sm text-orange-600 hover:bg-orange-50"
+                      >
+                        {shoppingLists[message.id]
+                          ? '買い物リストを閉じる'
+                          : '🛒 買い足す食材をリストにする'}
+                      </button>
+                    </div>
+                    {shoppingLists[message.id] && (
+                      <ShoppingList
+                        items={findShoppingItems(message.text)}
+                        checked={shoppingLists[message.id]}
+                        onToggle={(key) => toggleChecked(message.id, key)}
+                      />
+                    )}
+                  </div>
                 )}
               </div>
             ))
